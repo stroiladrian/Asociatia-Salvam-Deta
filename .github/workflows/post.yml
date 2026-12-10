@@ -1,0 +1,64 @@
+name: Facebook poster
+
+on:
+  schedule:
+    # Hourly in UTC; the gate keeps 08, 10 … 22 Bucharest time.
+    # Runs ~20 minutes after sicap-watcher so the two don't overlap.
+    - cron: "43 5-20 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to do"
+        type: choice
+        default: check
+        options:
+          - check
+          - dry_run
+          - test_post
+          - check_token
+
+permissions:
+  contents: write
+
+concurrency:
+  group: facebook-poster
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Skip odd hours (Bucharest)
+        id: gate
+        run: |
+          H=$(TZ=Europe/Bucharest date +%-H)
+          if [ "${{ github.event_name }}" != "schedule" ] || { [ $((H % 2)) -eq 0 ] && [ "$H" -ge 8 ] && [ "$H" -le 22 ]; }; then
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "Bucharest hour $H, not a slot."
+            echo "run=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'yes'
+
+      - name: Post new purchases
+        if: steps.gate.outputs.run == 'yes'
+        env:
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+          WATCH_AUTHORITIES: ${{ vars.WATCH_AUTHORITIES }}
+          MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN }}
+          MODE: ${{ inputs.mode || 'check' }}
+        run: python3 poster/post.py
+
+      - name: Save posted purchases
+        if: always() && steps.gate.outputs.run == 'yes'
+        run: |
+          git config user.name "salvam-deta-bot"
+          git config user.email "salvam-deta-bot@users.noreply.github.com"
+          git add poster/posted.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Update posted purchases"
+          git push

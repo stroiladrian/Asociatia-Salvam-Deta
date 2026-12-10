@@ -1,0 +1,266 @@
+"""Salvăm Deta – Facebook poster.
+
+Asks the official SICAP public API (e-licitatie.ro) for Orasul Deta's direct
+purchases and publishes every new one as its own post on the association's
+Facebook Page. Separate from sicap-watcher (Telegram), which stays unchanged.
+
+Env:
+  FB_PAGE_ID         numeric ID of the Facebook Page
+  FB_PAGE_TOKEN      Page access token (see tools/get_page_token.py)
+  WATCH_AUTHORITIES  SICAP authority IDs, one per line (default 11866 = Orasul Deta)
+  MAX_POSTS_PER_RUN  cap per run, the rest waits for the next run (default 8)
+  GRAPH_VERSION      Graph API version (default v26.0)
+  MODE               check (default) | dry_run | test_post | check_token
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent
+STATE = ROOT / "posted.json"
+TZ = ZoneInfo("Europe/Bucharest")
+DEFAULT_AUTHORITIES = ["11866"]
+API = "https://www.e-licitatie.ro/api-pub/DirectAcquisitionCommon/GetDirectAcquisitionList/"
+VIEW = "https://e-licitatie.ro/pub/direct-acquisition/view/{}"
+LOOKBACK_DAYS = 60
+PAUSE_BETWEEN_POSTS = 30  # seconds; keeps Facebook from seeing a burst
+MONTHS = ("ianuarie februarie martie aprilie mai iunie iulie august "
+          "septembrie octombrie noiembrie decembrie").split()
+AUTHORITY_NAMES = {"11866": "Primăria Deta"}
+
+
+def _env(name, default=""):
+    return (os.environ.get(name) or default).strip()
+
+
+GRAPH = f"https://graph.facebook.com/{_env('GRAPH_VERSION', 'v26.0')}"
+
+
+# ---------- SICAP (same source as sicap-watcher) ----------
+
+def fetch(authority_id):
+    """Recent direct purchases for one authority, keyed by DA code."""
+    since = (datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS)).strftime(
+        "%Y-%m-%dT00:00:00.000Z")
+    base = {
+        "pageSize": 100, "pageIndex": 0, "showOngoingDa": False, "cookieContext": None,
+        "sysDirectAcquisitionStateId": None, "publicationDateStart": None,
+        "publicationDateEnd": None, "finalizationDateStart": None,
+        "finalizationDateEnd": None, "cpvCategoryId": None, "cpvCodeId": None,
+        "contractingAuthorityId": int(authority_id), "supplierId": None,
+        "directAcquisitionName": None, "uniqueIdentificationCode": None,
+    }
+    queries = [
+        {**base, "publicationDateStart": since},
+        {**base, "finalizationDateStart": since},
+        {**base, "publicationDateStart": since, "showOngoingDa": True},
+    ]
+    items, errors = {}, 0
+    for body in queries:
+        req = urllib.request.Request(API, data=json.dumps(body).encode(), method="POST", headers={
+            "Content-Type": "application/json;charset=UTF-8",
+            "Accept": "application/json, text/plain, */*",
+            "Culture": "ro",
+            "Origin": "https://www.e-licitatie.ro",
+            "Referer": "https://www.e-licitatie.ro/pub/direct-acquisitions/list/1",
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except Exception as e:  # noqa: BLE001
+            print(f"SICAP API error ({authority_id}): {e}")
+            errors += 1
+            continue
+        for it in data.get("items") or []:
+            code = it.get("uniqueIdentificationCode")
+            if code:
+                items[code] = it
+        time.sleep(1)
+    if errors == len(queries):
+        return None
+    return items
+
+
+def ron(v):
+    return f"{round(v):,}".replace(",", ".") + " lei"
+
+
+def ro_date(s):
+    try:
+        d = datetime.fromisoformat(s)
+    except (TypeError, ValueError):
+        return None
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
+
+
+def clean(s):
+    return re.sub(r"^RO?\d+\s+", "", s or "").strip()
+
+
+def format_post(it, authority):
+    """The text of one Facebook post: facts and the official link, no comments."""
+    what = (it.get("directAcquisitionName") or it["uniqueIdentificationCode"]).strip()
+    value = it.get("closingValue") or it.get("estimatedValueRon")
+    supplier = clean(it.get("supplier"))
+    date = ro_date(it.get("publicationDate"))
+    lines = [f"🧾 Cheltuială nouă – {authority}", "", f"📌 {what}"]
+    if value:
+        lines.append(f"💰 Valoare: {ron(value)}")
+    if supplier:
+        lines.append(f"🏢 Furnizor: {supplier}")
+    if date:
+        lines.append(f"📅 Publicată: {date}")
+    lines += ["", "Sursa oficială (SICAP):", VIEW.format(it["directAcquisitionId"])]
+    return "\n".join(lines)
+
+
+# ---------- Facebook ----------
+
+def graph(method, path, params):
+    """Call the Graph API. Returns (json, error_text). The token is never printed."""
+    data = urllib.parse.urlencode(params).encode()
+    url = f"{GRAPH}/{path}"
+    if method == "GET":
+        url, data = f"{url}?{data.decode()}", None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=60) as r:
+                return json.loads(r.read().decode("utf-8")), None
+        except urllib.error.HTTPError as e:
+            try:
+                err = json.loads(e.read().decode("utf-8")).get("error", {})
+                msg = f"HTTP {e.code}: {err.get('message')} (code {err.get('code')})"
+            except Exception:  # noqa: BLE001
+                msg = f"HTTP {e.code}"
+            if e.code < 500:
+                return None, msg  # bad token, missing permission, spam block: no retry
+            print(f"Facebook {msg}, retrying")
+        except Exception as e:  # noqa: BLE001
+            print(f"Facebook error: {e}, retrying")
+        time.sleep(15 * (attempt + 1))
+    return None, "no answer from Facebook after 3 tries"
+
+
+def publish(message):
+    res, err = graph("POST", f"{_env('FB_PAGE_ID')}/feed",
+                     {"message": message, "access_token": _env("FB_PAGE_TOKEN")})
+    if err:
+        print(f"Post failed: {err}")
+        return None
+    return res.get("id")
+
+
+# ---------- state ----------
+
+def authority_ids():
+    ids = []
+    for line in _env("WATCH_AUTHORITIES").replace(",", "\n").splitlines():
+        m = re.search(r"(\d+)\D*$", line.strip())
+        if m:
+            ids.append(m.group(1))
+    return ids or DEFAULT_AUTHORITIES
+
+
+def load_state():
+    if STATE.exists():
+        return json.loads(STATE.read_text(encoding="utf-8") or "{}")
+    return {}
+
+
+def save_state(state):
+    STATE.write_text(json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+                     encoding="utf-8")
+
+
+def authority_name(aid, items):
+    if aid in AUTHORITY_NAMES:
+        return AUTHORITY_NAMES[aid]
+    return next((clean(it.get("contractingAuthority")) for it in items.values()), "") or aid
+
+
+# ---------- main ----------
+
+def main():
+    mode = _env("MODE", "check")
+
+    if mode != "dry_run" and not (_env("FB_PAGE_ID") and _env("FB_PAGE_TOKEN")):
+        sys.exit("FB_PAGE_ID and FB_PAGE_TOKEN secrets are not set.")
+
+    if mode == "check_token":
+        res, err = graph("GET", _env("FB_PAGE_ID"),
+                         {"fields": "name", "access_token": _env("FB_PAGE_TOKEN")})
+        if err:
+            sys.exit(f"Token check failed: {err}")
+        print(f"Token OK, it can reach the page: {res.get('name')}")
+        return
+
+    state = load_state()
+    cap = int(_env("MAX_POSTS_PER_RUN", "8"))
+    failed = False
+
+    for aid in authority_ids():
+        items = fetch(aid)
+        if items is None:
+            failed = True
+            continue
+        name = authority_name(aid, items)
+        ordered = sorted(items.values(), key=lambda it: it.get("publicationDate") or "")
+
+        if mode == "test_post":
+            if not ordered:
+                sys.exit("No recent purchases to test with.")
+            post_id = publish(format_post(ordered[-1], name))
+            if not post_id:
+                sys.exit(1)
+            print(f"Test post published: https://www.facebook.com/{post_id}")
+            return
+
+        prev = state.get(aid)
+        posted = set(prev["ids"]) if prev else set()
+        new = [it for it in ordered if it["uniqueIdentificationCode"] not in posted]
+        print(f"{name} ({aid}): {len(items)} recent, {len(new)} not posted yet, "
+              f"first_run={prev is None}")
+
+        if mode == "dry_run":
+            for it in new[:cap] if prev else ordered[-1:]:
+                print("-" * 40 + "\n" + format_post(it, name))
+            continue
+
+        if prev is None:
+            # First run: remember what's already there, post nothing.
+            state[aid] = {"ids": sorted(items), "last_ok": datetime.now(TZ).strftime("%Y-%m-%d")}
+            print("First run: saved existing purchases, only new ones will be posted.")
+            continue
+
+        for i, it in enumerate(new[:cap]):
+            if i:
+                time.sleep(PAUSE_BETWEEN_POSTS)
+            post_id = publish(format_post(it, name))
+            if not post_id:
+                failed = True
+                break  # stop here, the rest is retried next run
+            posted.add(it["uniqueIdentificationCode"])
+            print(f"Posted {it['uniqueIdentificationCode']}: https://www.facebook.com/{post_id}")
+        if len(new) > cap:
+            print(f"{len(new) - cap} more waiting for the next run (cap {cap}).")
+
+        state[aid] = {"ids": sorted(posted), "last_ok": datetime.now(TZ).strftime("%Y-%m-%d")}
+
+    if mode != "dry_run":
+        save_state(state)
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
