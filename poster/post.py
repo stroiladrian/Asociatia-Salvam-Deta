@@ -74,11 +74,16 @@ def fetch(authority_id):
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                           "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
         })
-        try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                data = json.loads(r.read().decode("utf-8"))
-        except Exception as e:  # noqa: BLE001
-            print(f"SICAP API error ({authority_id}): {e}")
+        data = None
+        for attempt in range(2):  # SICAP is often slow; one retry per query
+            try:
+                with urllib.request.urlopen(req, timeout=90) as r:
+                    data = json.loads(r.read().decode("utf-8"))
+                break
+            except Exception as e:  # noqa: BLE001
+                print(f"SICAP API error ({authority_id}, try {attempt + 1}): {e}")
+                time.sleep(20)
+        if data is None:
             errors += 1
             continue
         for it in data.get("items") or []:
