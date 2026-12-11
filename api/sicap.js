@@ -8,8 +8,8 @@ export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "POST only" });
   }
-  const key = process.env.RELAY_KEY;
-  if (!key || req.headers["x-relay-key"] !== key) {
+  const key = (process.env.RELAY_KEY || "").trim();
+  if (!key || String(req.headers["x-relay-key"] || "").trim() !== key) {
     return res.status(401).json({ error: "bad key" });
   }
   const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
