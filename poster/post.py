@@ -1,4 +1,4 @@
-"""Salvați Deta – Facebook poster.
+"""Salvăm Deta – Facebook poster.
 
 Asks the official SICAP public API (e-licitatie.ro) for Orasul Deta's direct
 purchases and publishes every new one as its own post on the association's
