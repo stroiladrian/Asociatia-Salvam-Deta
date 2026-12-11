@@ -75,7 +75,7 @@ def fetch(authority_id):
                           "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
         })
         data = None
-        for attempt in range(2):  # SICAP is often slow; one retry per query
+        for attempt in range(1):  # no retries: SEAP blocks IPs that hammer it
             try:
                 with urllib.request.urlopen(req, timeout=90) as r:
                     data = json.loads(r.read().decode("utf-8"))
