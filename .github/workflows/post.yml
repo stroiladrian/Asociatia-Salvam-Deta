@@ -48,6 +48,8 @@ jobs:
         env:
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
+          SICAP_RELAY_URL: ${{ secrets.SICAP_RELAY_URL }}
+          SICAP_RELAY_KEY: ${{ secrets.SICAP_RELAY_KEY }}
           WATCH_AUTHORITIES: ${{ vars.WATCH_AUTHORITIES }}
           MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN }}
           MODE: ${{ inputs.mode || 'check' }}

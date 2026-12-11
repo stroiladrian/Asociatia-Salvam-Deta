@@ -11,6 +11,8 @@ Env:
   MAX_POSTS_PER_RUN  cap per run, the rest waits for the next run (default 8)
   GRAPH_VERSION      Graph API version (default v26.0)
   MODE               check (default) | dry_run | test_post | check_token
+  SICAP_RELAY_URL, SICAP_RELAY_KEY   ask SICAP through the Vercel relay (api/sicap.js)
+                     instead of directly; SEAP often blocks GitHub's servers
 """
 import json
 import os
@@ -65,7 +67,10 @@ def fetch(authority_id):
     ]
     items, errors = {}, 0
     for body in queries:
-        req = urllib.request.Request(API, data=json.dumps(body).encode(), method="POST", headers={
+        relay = _env("SICAP_RELAY_URL")
+        extra = {"X-Relay-Key": _env("SICAP_RELAY_KEY")} if relay else {}
+        req = urllib.request.Request(relay or API, data=json.dumps(body).encode(), method="POST", headers={
+            **extra,
             "Content-Type": "application/json;charset=UTF-8",
             "Accept": "application/json, text/plain, */*",
             "Culture": "ro",

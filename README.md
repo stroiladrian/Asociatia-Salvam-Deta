@@ -26,3 +26,10 @@ MacBook needed. Separate from **sicap-watcher**, which keeps sending to Telegram
 - `dry_run`: prints in the log what would be posted. Posts nothing.
 - `test_post`: posts the latest existing purchase once, so you can see how it looks.
 - `check`: the normal run.
+
+## SICAP relay (Vercel)
+
+SEAP often blocks GitHub's servers, so the bot asks SICAP through `api/sicap.js`, a small
+function on Vercel (Frankfurt). Vercel project env: `RELAY_KEY`. GitHub secrets:
+`SICAP_RELAY_URL` (e.g. `https://<project>.vercel.app/api/sicap`) and `SICAP_RELAY_KEY`
+(same value as `RELAY_KEY`). Without them the bot asks SICAP directly.
