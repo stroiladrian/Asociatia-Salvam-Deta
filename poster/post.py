@@ -275,10 +275,18 @@ def main():
         if mode == "test_post":
             if not ordered:
                 sys.exit("No recent purchases to test with.")
-            post_id = publish(format_post(ordered[-1], name), ordered[-1]["uniqueIdentificationCode"])
+            latest = ordered[-1]
+            post_id = publish(format_post(latest, name), latest["uniqueIdentificationCode"])
             if not post_id:
                 sys.exit(1)
             print(f"Test post: {post_link(post_id)}")
+            # Mark it as posted so a later normal run doesn't post it a second time.
+            prev = state.get(aid)
+            done = set(prev["ids"]) if prev else set(items)
+            done.add(latest["uniqueIdentificationCode"])
+            state[aid] = {"ids": sorted(done), "last_ok": datetime.now(TZ).strftime("%Y-%m-%d")}
+            save_state(state)
+            print(f"Marked {latest['uniqueIdentificationCode']} as posted.")
             return
 
         prev = state.get(aid)
