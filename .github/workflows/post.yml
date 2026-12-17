@@ -46,6 +46,7 @@ jobs:
       - name: Post new purchases
         if: steps.gate.outputs.run == 'yes'
         env:
+          MAKE_WEBHOOK_URL: ${{ secrets.MAKE_WEBHOOK_URL }}
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           FB_PAGE_TOKEN: ${{ secrets.FB_PAGE_TOKEN }}
           SICAP_RELAY_URL: ${{ secrets.SICAP_RELAY_URL }}

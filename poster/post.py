@@ -5,8 +5,10 @@ purchases and publishes every new one as its own post on the association's
 Facebook Page. Separate from sicap-watcher (Telegram), which stays unchanged.
 
 Env:
-  FB_PAGE_ID         numeric ID of the Facebook Page
-  FB_PAGE_TOKEN      Page access token (see tools/get_page_token.py)
+  MAKE_WEBHOOK_URL   Make.com custom webhook; when set, posts go through Make
+                     (its Facebook app is already approved by Meta, so posts are public)
+  FB_PAGE_ID         numeric ID of the Facebook Page   } only used when
+  FB_PAGE_TOKEN      Page access token                 } MAKE_WEBHOOK_URL is not set
   WATCH_AUTHORITIES  SICAP authority IDs, one per line (default 11866 = Orasul Deta)
   MAX_POSTS_PER_RUN  cap per run, the rest waits for the next run (default 8)
   GRAPH_VERSION      Graph API version (default v26.0)
@@ -161,13 +163,52 @@ def graph(method, path, params):
     return None, "no answer from Facebook after 3 tries"
 
 
-def publish(message):
+def publish_make(message, code):
+    """Send the post to the Make webhook. Returns the Facebook post ID if the
+    scenario ends with a Webhook response that returns it, "accepted" if Make
+    only confirms it received the data, or None on failure. The URL is never printed."""
+    body = json.dumps({"message": message, "code": code}, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(_env("MAKE_WEBHOOK_URL"), data=body, method="POST",
+                                 headers={"Content-Type": "application/json; charset=utf-8"})
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            text = r.read().decode("utf-8", "replace").strip()
+    except urllib.error.HTTPError as e:
+        print(f"Make webhook HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:200]}")
+        return None
+    except Exception as e:  # noqa: BLE001
+        print(f"Make webhook error: {e}")
+        return None
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict) and data.get("id"):
+            return str(data["id"])
+    except ValueError:
+        pass
+    if text.lower() == "accepted":
+        return "accepted"
+    print(f"Make answered something unexpected: {text[:200]}")
+    return None
+
+
+def publish(message, code=""):
+    if _env("MAKE_WEBHOOK_URL"):
+        post_id = publish_make(message, code)
+        if post_id is None:
+            print("Post failed (Make).")
+        return post_id
     res, err = graph("POST", f"{_env('FB_PAGE_ID')}/feed",
                      {"message": message, "access_token": _env("FB_PAGE_TOKEN")})
     if err:
         print(f"Post failed: {err}")
         return None
     return res.get("id")
+
+
+def post_link(post_id):
+    if post_id == "accepted":
+        return "sent to Make (no post ID returned; add a Webhook response to get it)"
+    return f"https://www.facebook.com/{post_id}"
 
 
 # ---------- state ----------
@@ -203,10 +244,15 @@ def authority_name(aid, items):
 def main():
     mode = _env("MODE", "check")
 
-    if mode != "dry_run" and not (_env("FB_PAGE_ID") and _env("FB_PAGE_TOKEN")):
-        sys.exit("FB_PAGE_ID and FB_PAGE_TOKEN secrets are not set.")
+    via_make = bool(_env("MAKE_WEBHOOK_URL"))
+    if mode != "dry_run" and not via_make and not (_env("FB_PAGE_ID") and _env("FB_PAGE_TOKEN")):
+        sys.exit("Set MAKE_WEBHOOK_URL (or FB_PAGE_ID and FB_PAGE_TOKEN).")
+    print("Posting through:", "Make" if via_make else "Facebook Graph API")
 
     if mode == "check_token":
+        if via_make:
+            print("Posting goes through Make, so there is no Facebook token to check.")
+            return
         res, err = graph("GET", _env("FB_PAGE_ID"),
                          {"fields": "name", "access_token": _env("FB_PAGE_TOKEN")})
         if err:
@@ -229,10 +275,10 @@ def main():
         if mode == "test_post":
             if not ordered:
                 sys.exit("No recent purchases to test with.")
-            post_id = publish(format_post(ordered[-1], name))
+            post_id = publish(format_post(ordered[-1], name), ordered[-1]["uniqueIdentificationCode"])
             if not post_id:
                 sys.exit(1)
-            print(f"Test post published: https://www.facebook.com/{post_id}")
+            print(f"Test post: {post_link(post_id)}")
             return
 
         prev = state.get(aid)
@@ -255,12 +301,12 @@ def main():
         for i, it in enumerate(new[:cap]):
             if i:
                 time.sleep(PAUSE_BETWEEN_POSTS)
-            post_id = publish(format_post(it, name))
+            post_id = publish(format_post(it, name), it["uniqueIdentificationCode"])
             if not post_id:
                 failed = True
                 break  # stop here, the rest is retried next run
             posted.add(it["uniqueIdentificationCode"])
-            print(f"Posted {it['uniqueIdentificationCode']}: https://www.facebook.com/{post_id}")
+            print(f"Posted {it['uniqueIdentificationCode']}: {post_link(post_id)}")
         if len(new) > cap:
             print(f"{len(new) - cap} more waiting for the next run (cap {cap}).")
 

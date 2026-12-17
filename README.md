@@ -33,3 +33,11 @@ SEAP often blocks GitHub's servers, so the bot asks SICAP through `api/sicap.js`
 function on Vercel (Frankfurt). Vercel project env: `RELAY_KEY`. GitHub secrets:
 `SICAP_RELAY_URL` (e.g. `https://<project>.vercel.app/api/sicap`) and `SICAP_RELAY_KEY`
 (same value as `RELAY_KEY`). Without them the bot asks SICAP directly.
+
+## Posting through Make.com
+
+Posts made by our own Meta app stay hidden from the public until the app is published, and
+publishing needs business verification. So the bot sends each post to a Make.com scenario
+instead: **Webhooks → Custom webhook** (fields `message`, `code`) → **Facebook Pages → Create a
+Post** (Post caption = `message`) → optional **Webhook response** with body `{"id": "<post ID>"}`.
+GitHub secret: `MAKE_WEBHOOK_URL`. Without it, the bot falls back to `FB_PAGE_ID`/`FB_PAGE_TOKEN`.
