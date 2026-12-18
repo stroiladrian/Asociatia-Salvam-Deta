@@ -35,6 +35,10 @@ DEFAULT_AUTHORITIES = ["11866"]
 API = "https://www.e-licitatie.ro/api-pub/DirectAcquisitionCommon/GetDirectAcquisitionList/"
 VIEW = "https://e-licitatie.ro/pub/direct-acquisition/view/{}"
 LOOKBACK_DAYS = 60
+# SEAP doesn't reliably apply its own date filter and also returns purchases from
+# years ago. Only purchases published or finalized within this many days are posted;
+# older ones are marked as seen without posting.
+MAX_AGE_DAYS = int(os.environ.get("MAX_AGE_DAYS") or 30)
 PAUSE_BETWEEN_POSTS = 30  # seconds; keeps Facebook from seeing a burst
 MONTHS = ("ianuarie februarie martie aprilie mai iunie iulie august "
           "septembrie octombrie noiembrie decembrie").split()
@@ -113,6 +117,24 @@ def ro_date(s):
     except (TypeError, ValueError):
         return None
     return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
+
+
+def parse_date(s):
+    """SEAP date string -> aware datetime (naive ones are taken as Bucharest time)."""
+    if not s:
+        return None
+    try:
+        d = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=TZ)
+
+
+def is_recent(it, now=None):
+    """True if the purchase was published or finalized within MAX_AGE_DAYS."""
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=MAX_AGE_DAYS)
+    dates = [parse_date(it.get("publicationDate")), parse_date(it.get("finalizationDate"))]
+    return any(d and d >= cutoff for d in dates)
 
 
 def clean(s):
@@ -273,9 +295,10 @@ def main():
         ordered = sorted(items.values(), key=lambda it: it.get("publicationDate") or "")
 
         if mode == "test_post":
-            if not ordered:
-                sys.exit("No recent purchases to test with.")
-            latest = ordered[-1]
+            recent = [it for it in ordered if is_recent(it)]
+            if not recent:
+                sys.exit(f"No purchases from the last {MAX_AGE_DAYS} days to test with.")
+            latest = recent[-1]
             post_id = publish(format_post(latest, name), latest["uniqueIdentificationCode"])
             if not post_id:
                 sys.exit(1)
@@ -291,9 +314,16 @@ def main():
 
         prev = state.get(aid)
         posted = set(prev["ids"]) if prev else set()
-        new = [it for it in ordered if it["uniqueIdentificationCode"] not in posted]
-        print(f"{name} ({aid}): {len(items)} recent, {len(new)} not posted yet, "
-              f"first_run={prev is None}")
+        unposted = [it for it in ordered if it["uniqueIdentificationCode"] not in posted]
+        new = [it for it in unposted if is_recent(it)]
+        old = [it for it in unposted if not is_recent(it)]
+        print(f"{name} ({aid}): {len(items)} returned by SEAP, {len(new)} new to post, "
+              f"{len(old)} older than {MAX_AGE_DAYS} days skipped, first_run={prev is None}")
+        if old and prev is not None:
+            for it in old:
+                print(f"  skipped (old): {it['uniqueIdentificationCode']} "
+                      f"published {it.get('publicationDate')}")
+                posted.add(it["uniqueIdentificationCode"])
 
         if mode == "dry_run":
             for it in new[:cap] if prev else ordered[-1:]:
